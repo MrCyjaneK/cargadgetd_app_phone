@@ -1,0 +1,6 @@
+_out/
+*.so
+*.h
+!include/cargadgetd/cg_app.h
+*.list
+rpms/
