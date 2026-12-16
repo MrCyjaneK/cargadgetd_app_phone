@@ -3,14 +3,25 @@ package main
 import (
 	"bytes"
 	"os/exec"
+	"regexp"
 	"strings"
 
 	"github.com/godbus/dbus/v5"
 )
 
+// ofonoHelper is the setgid-sailfish-radio helper the package installs. It is
+// optional: dbus-daemon lets at_console sessions (the phone's own user
+// session, where the daemon runs) talk to org.ofono directly, so the calls are
+// made straight over D-Bus and the helper is only the way in for a process
+// that is neither at_console nor in the radio group.
 const ofonoHelper = "/usr/lib/cargadgetd/cargadgetd-ofono"
 
 const ofonoModem = "/ril_0"
+
+var (
+	numberRe = regexp.MustCompile(`^\+?[0-9]{1,20}$`)
+	pathRe   = regexp.MustCompile(`^/ril_[0-9]+/voicecall[0-9]+$`)
+)
 
 type ofonoBus struct {
 	conn *dbus.Conn
@@ -25,17 +36,70 @@ func newOfono() (*ofonoBus, error) {
 }
 
 func (o *ofonoBus) Dial(number, hide string) (string, error) {
-	return helperOut("dial", number, hide)
+	if !numberRe.MatchString(number) {
+		return "", errString("bad number")
+	}
+	var derr error
+	if o.conn != nil {
+		var path dbus.ObjectPath
+		derr = o.conn.Object("org.ofono", ofonoModem).
+			Call("org.ofono.VoiceCallManager.Dial", 0, number, hide).Store(&path)
+		if derr == nil {
+			if path == "" || !pathRe.MatchString(string(path)) {
+				return "", errString("bad call")
+			}
+			return string(path), nil
+		}
+	}
+	if p, herr := helperOut("dial", number, hide); herr == nil {
+		return p, nil
+	}
+	if derr == nil {
+		derr = errString("no modem")
+	}
+	return "", errString(derr.Error())
 }
 
 func (o *ofonoBus) Answer(path string) error {
-	_, err := helperOut("answer", path)
-	return err
+	if !pathRe.MatchString(path) {
+		return errString("bad call")
+	}
+	var derr error
+	if o.conn != nil {
+		derr = o.conn.Object("org.ofono", dbus.ObjectPath(path)).
+			Call("org.ofono.VoiceCall.Answer", 0).Store()
+		if derr == nil {
+			return nil
+		}
+	}
+	if _, herr := helperOut("answer", path); herr == nil {
+		return nil
+	}
+	if derr == nil {
+		derr = errString("no modem")
+	}
+	return errString(derr.Error())
 }
 
 func (o *ofonoBus) Hangup(path string) error {
-	_, err := helperOut("hangup", path)
-	return err
+	if !pathRe.MatchString(path) {
+		return errString("bad call")
+	}
+	var derr error
+	if o.conn != nil {
+		derr = o.conn.Object("org.ofono", dbus.ObjectPath(path)).
+			Call("org.ofono.VoiceCall.Hangup", 0).Store()
+		if derr == nil {
+			return nil
+		}
+	}
+	if _, herr := helperOut("hangup", path); herr == nil {
+		return nil
+	}
+	if derr == nil {
+		derr = errString("no modem")
+	}
+	return errString(derr.Error())
 }
 
 func helperOut(args ...string) (string, error) {
